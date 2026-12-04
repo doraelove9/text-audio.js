@@ -11,6 +11,7 @@
     typeof global.SpeechSynthesisUtterance !== "undefined";
 
   const synth = hasSpeechSynthesis ? global.speechSynthesis : null;
+  const hasDocument = typeof document !== "undefined";
 
   let cachedVoices = [];
 
@@ -86,6 +87,26 @@
     return null;
   }
 
+  // TextAudio.light.html.style.~ 用のターゲット管理
+  const defaultStyleTarget = {
+    style: {
+      backgroundColor: "#fef08a",
+      color: "#0f172a",
+      borderRadius: "4px",
+      padding: "0 2px",
+      fontWeight: "700",
+    },
+  };
+
+  const lightHtmlProxy = {
+    get style() {
+      if (state.activeHighlightEl && state.activeHighlightEl.style) {
+        return state.activeHighlightEl.style;
+      }
+      return defaultStyleTarget.style;
+    },
+  };
+
   const state = {
     volume: 1.0,
     rate: 1.0,
@@ -100,6 +121,12 @@
     isPlaying: false,
     isPaused: false,
     sessionId: 0,
+    lightEnabled: true,
+    activeHighlightEl: null,
+    activeTextNode: null,
+    originalTextNodeValue: null,
+    customStyleSheetEl: null,
+    injectedStyleEl: null,
   };
 
   function clampVolume(value) {
@@ -143,17 +170,19 @@
     return false;
   }
 
-  function collectReadableTexts(rootElement) {
+  function collectReadableItems(rootElement) {
     const root =
       rootElement && rootElement.nodeType === Node.ELEMENT_NODE
         ? rootElement
-        : document.body || document.documentElement;
+        : hasDocument
+        ? document.body || document.documentElement
+        : null;
 
     if (!root) {
       return [];
     }
 
-    const texts = [];
+    const items = [];
 
     function walk(node) {
       if (!node) {
@@ -171,15 +200,250 @@
       }
 
       if (node.nodeType === Node.TEXT_NODE) {
-        const cleaned = (node.nodeValue || "").replace(/\s+/g, " ").trim();
+        const raw = node.nodeValue || "";
+        const cleaned = raw.replace(/\s+/g, " ").trim();
         if (cleaned.length > 0) {
-          texts.push(cleaned);
+          items.push({
+            text: cleaned,
+            textNode: node,
+            parentElement: node.parentElement || null,
+          });
         }
       }
     }
 
     walk(root);
-    return texts;
+    return items;
+  }
+
+  function ensureBaseHighlightStyle() {
+    if (!hasDocument || !document.head) {
+      return;
+    }
+    if (!state.injectedStyleEl) {
+      const styleEl = document.createElement("style");
+      styleEl.setAttribute("data-textaudio-base-style", "true");
+      styleEl.textContent = [
+        "[data-textaudio-light=\"true\"], .textaudio-light {",
+        "  background-color: #fef08a;",
+        "  color: #0f172a;",
+        "  border-radius: 4px;",
+        "  padding: 0 2px;",
+        "  font-weight: 700;",
+        "}",
+      ].join("\n");
+      document.head.appendChild(styleEl);
+      state.injectedStyleEl = styleEl;
+    }
+  }
+
+  function applyCustomStylesToElement(el) {
+    if (!el || !el.style) {
+      return;
+    }
+    const customProps = defaultStyleTarget.style;
+    Object.keys(customProps).forEach(function (prop) {
+      const val = customProps[prop];
+      if (val !== undefined && val !== null && String(val) !== "") {
+        try {
+          el.style[prop] = val;
+        } catch (_err) {
+          // 未対応プロパティは無視
+        }
+      }
+    });
+  }
+
+  function clearHighlight() {
+    if (!hasDocument) {
+      state.activeHighlightEl = null;
+      state.activeTextNode = null;
+      state.originalTextNodeValue = null;
+      return;
+    }
+
+    // mark要素を元のテキストノードへ復元する
+    if (state.activeHighlightEl && state.activeHighlightEl.tagName === "MARK") {
+      const markEl = state.activeHighlightEl;
+      const parent = markEl.parentNode;
+      if (parent) {
+        const textContent = markEl.textContent || "";
+        const restoredText = document.createTextNode(textContent);
+        parent.replaceChild(restoredText, markEl);
+        try {
+          parent.normalize();
+        } catch (_err) {
+          // normalize失敗時は無視
+        }
+      }
+    } else if (state.activeHighlightEl) {
+      try {
+        state.activeHighlightEl.removeAttribute("data-textaudio-light");
+        state.activeHighlightEl.classList.remove("textaudio-light");
+      } catch (_err) {
+        // 無視
+      }
+    }
+
+    state.activeHighlightEl = null;
+    state.activeTextNode = null;
+    state.originalTextNodeValue = null;
+  }
+
+  function highlightElementFallback(parentElement) {
+    if (!state.lightEnabled || !hasDocument || !parentElement) {
+      return;
+    }
+    clearHighlight();
+    ensureBaseHighlightStyle();
+    parentElement.setAttribute("data-textaudio-light", "true");
+    parentElement.classList.add("textaudio-light");
+    applyCustomStylesToElement(parentElement);
+    state.activeHighlightEl = parentElement;
+  }
+
+  function highlightTextRange(item, startOffset, length) {
+    if (!state.lightEnabled || !hasDocument) {
+      return;
+    }
+
+    if (!item || !item.textNode || !item.textNode.parentNode) {
+      if (item && item.parentElement) {
+        highlightElementFallback(item.parentElement);
+      }
+      return;
+    }
+
+    const rawText = item.textNode.nodeValue || "";
+    const safeStart = Math.max(0, Math.min(Number(startOffset) || 0, rawText.length));
+    const safeLen =
+      typeof length === "number" && length > 0
+        ? Math.min(length, rawText.length - safeStart)
+        : Math.min(1, rawText.length - safeStart);
+
+    if (safeLen <= 0 || rawText.length === 0) {
+      if (item.parentElement) {
+        highlightElementFallback(item.parentElement);
+      }
+      return;
+    }
+
+    // すでに同じmarkが該当範囲を囲っている場合は再生成しない
+    if (
+      state.activeHighlightEl &&
+      state.activeHighlightEl.tagName === "MARK" &&
+      state.activeHighlightEl.textContent === rawText.slice(safeStart, safeStart + safeLen)
+    ) {
+      applyCustomStylesToElement(state.activeHighlightEl);
+      return;
+    }
+
+    clearHighlight();
+    ensureBaseHighlightStyle();
+
+    try {
+      const beforeStr = rawText.slice(0, safeStart);
+      const targetStr = rawText.slice(safeStart, safeStart + safeLen);
+      const afterStr = rawText.slice(safeStart + safeLen);
+
+      const parent = item.textNode.parentNode;
+      const frag = document.createDocumentFragment();
+
+      if (beforeStr.length > 0) {
+        frag.appendChild(document.createTextNode(beforeStr));
+      }
+
+      const markEl = document.createElement("mark");
+      markEl.setAttribute("data-textaudio-light", "true");
+      markEl.className = "textaudio-light";
+      markEl.textContent = targetStr;
+      applyCustomStylesToElement(markEl);
+      frag.appendChild(markEl);
+
+      if (afterStr.length > 0) {
+        frag.appendChild(document.createTextNode(afterStr));
+      }
+
+      parent.replaceChild(frag, item.textNode);
+
+      // 次回以降の参照用にテキストノードを更新
+      const updatedNodes = [];
+      for (let i = 0; i < parent.childNodes.length; i += 1) {
+        const cn = parent.childNodes[i];
+        if (cn.nodeType === Node.TEXT_NODE) {
+          updatedNodes.push(cn);
+        }
+      }
+      if (updatedNodes.length > 0) {
+        item.textNode = updatedNodes[0];
+      }
+
+      state.activeHighlightEl = markEl;
+    } catch (_err) {
+      if (item.parentElement) {
+        highlightElementFallback(item.parentElement);
+      }
+    }
+  }
+
+  // CSSの `要素:light { ... }` 構文を変換して反映する仕組み
+  function compilePseudoLightCss(cssText) {
+    if (typeof cssText !== "string" || !cssText.trim()) {
+      return "";
+    }
+    // `selector:light` を `[data-textaudio-light="true"]` に変換
+    return cssText.replace(
+      /([a-zA-Z0-9_\-#.\[\]="':*+\s>~]+)\s*:\s*light\b/g,
+      function (_match, selectorPart) {
+        const trimmed = selectorPart.trim();
+        return trimmed + '[data-textaudio-light="true"]';
+      }
+    );
+  }
+
+  function applyPseudoLightStylesFromDocument() {
+    if (!hasDocument) {
+      return;
+    }
+    const styleTags = Array.prototype.slice.call(document.querySelectorAll("style"));
+    const compiledChunks = [];
+
+    styleTags.forEach(function (tag) {
+      if (tag === state.customStyleSheetEl || tag === state.injectedStyleEl) {
+        return;
+      }
+      const rawCss = tag.textContent || "";
+      if (rawCss.indexOf(":light") !== -1) {
+        compiledChunks.push(compilePseudoLightCss(rawCss));
+      }
+    });
+
+    if (compiledChunks.length === 0) {
+      return;
+    }
+
+    if (!state.customStyleSheetEl && document.head) {
+      const outTag = document.createElement("style");
+      outTag.setAttribute("data-textaudio-compiled-light", "true");
+      document.head.appendChild(outTag);
+      state.customStyleSheetEl = outTag;
+    }
+
+    if (state.customStyleSheetEl) {
+      state.customStyleSheetEl.textContent = compiledChunks.join("\n");
+    }
+  }
+
+  if (hasDocument) {
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", function () {
+        ensureBaseHighlightStyle();
+        applyPseudoLightStylesFromDocument();
+      });
+    } else {
+      ensureBaseHighlightStyle();
+      applyPseudoLightStylesFromDocument();
+    }
   }
 
   function resetPlaybackState() {
@@ -188,6 +452,7 @@
     state.currentText = "";
     state.isPlaying = false;
     state.isPaused = false;
+    clearHighlight();
   }
 
   function speakNext(activeSessionId) {
@@ -205,7 +470,8 @@
       return;
     }
 
-    const text = state.queue[state.currentIndex];
+    const item = state.queue[state.currentIndex];
+    const text = item.text;
     const utterance = new global.SpeechSynthesisUtterance(text);
     utterance.volume = clampVolume(state.volume);
     utterance.rate = state.rate;
@@ -228,6 +494,25 @@
       state.currentText = text;
       state.isPlaying = true;
       state.isPaused = false;
+
+      if (state.lightEnabled) {
+        applyPseudoLightStylesFromDocument();
+        highlightTextRange(item, 0, 1);
+      } else {
+        clearHighlight();
+      }
+    };
+
+    utterance.onboundary = function (event) {
+      if (activeSessionId !== state.sessionId || !state.lightEnabled) {
+        return;
+      }
+      const charIndex = typeof event.charIndex === "number" ? event.charIndex : 0;
+      const charLength =
+        typeof event.charLength === "number" && event.charLength > 0
+          ? event.charLength
+          : 1;
+      highlightTextRange(item, charIndex, charLength);
     };
 
     utterance.onend = function () {
@@ -235,6 +520,7 @@
         return;
       }
       state.currentText = "";
+      clearHighlight();
       state.currentIndex += 1;
       speakNext(activeSessionId);
     };
@@ -244,6 +530,7 @@
         return;
       }
       state.currentText = "";
+      clearHighlight();
       if (event && (event.error === "canceled" || event.error === "interrupted")) {
         return;
       }
@@ -282,26 +569,50 @@
       // cancel失敗時も続行する
     }
 
+    clearHighlight();
+    applyPseudoLightStylesFromDocument();
+
     const rootToRead =
       targetElement && targetElement.nodeType === Node.ELEMENT_NODE
         ? targetElement
         : state.lastTargetElement;
 
-    const texts = collectReadableTexts(rootToRead);
-    if (texts.length === 0) {
+    const items = collectReadableItems(rootToRead);
+    if (items.length === 0) {
       resetPlaybackState();
       return false;
     }
 
-    state.queue = texts;
+    state.queue = items;
     state.currentIndex = 0;
-    state.currentText = texts[0];
+    state.currentText = items[0].text;
     state.isPlaying = true;
     state.isPaused = false;
 
     speakNext(currentSession);
     return true;
   }
+
+  // TextAudio.light を関数化しつつ .html.style にもアクセス可能にする
+  function TextAudioLight(enabled) {
+    if (typeof enabled === "boolean") {
+      state.lightEnabled = enabled;
+      if (!enabled) {
+        clearHighlight();
+      } else if (state.isPlaying && state.queue[state.currentIndex]) {
+        applyPseudoLightStylesFromDocument();
+        highlightTextRange(state.queue[state.currentIndex], 0, 1);
+      }
+    }
+    return state.lightEnabled;
+  }
+
+  Object.defineProperty(TextAudioLight, "html", {
+    enumerable: true,
+    get: function () {
+      return lightHtmlProxy;
+    },
+  });
 
   const TextAudio = {
     get volume() {
@@ -343,6 +654,19 @@
 
     getVoices: function () {
       return refreshVoices();
+    },
+
+    get light() {
+      return state.lightEnabled;
+    },
+
+    set light(val) {
+      state.lightEnabled = Boolean(val);
+      if (!state.lightEnabled) {
+        clearHighlight();
+      } else {
+        applyPseudoLightStylesFromDocument();
+      }
     },
 
     get rate() {
@@ -412,7 +736,7 @@
           state.isPaused = false;
           state.isPlaying = true;
           if (!state.currentText && state.currentIndex < state.queue.length) {
-            state.currentText = state.queue[state.currentIndex];
+            state.currentText = state.queue[state.currentIndex].text;
           }
         }
         return true;
@@ -434,6 +758,15 @@
       }
     },
   };
+
+  // TextAudio.light に .html プロパティを付与
+  Object.defineProperty(TextAudio.light, "html", {
+    configurable: true,
+    enumerable: true,
+    get: function () {
+      return lightHtmlProxy;
+    },
+  });
 
   function isTextAudio() {
     if (!hasSpeechSynthesis || !synth) {
