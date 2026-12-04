@@ -87,7 +87,6 @@
     return null;
   }
 
-  // TextAudio.light.html.style.~ 用のターゲット管理
   const defaultStyleTarget = {
     style: {
       backgroundColor: "#fef08a",
@@ -95,15 +94,6 @@
       borderRadius: "4px",
       padding: "0 2px",
       fontWeight: "700",
-    },
-  };
-
-  const lightHtmlProxy = {
-    get style() {
-      if (state.activeHighlightEl && state.activeHighlightEl.style) {
-        return state.activeHighlightEl.style;
-      }
-      return defaultStyleTarget.style;
     },
   };
 
@@ -123,10 +113,40 @@
     sessionId: 0,
     lightEnabled: true,
     activeHighlightEl: null,
-    activeTextNode: null,
-    originalTextNodeValue: null,
     customStyleSheetEl: null,
     injectedStyleEl: null,
+  };
+
+  const lightHtmlProxy = {
+    get style() {
+      if (state.activeHighlightEl && state.activeHighlightEl.style) {
+        return state.activeHighlightEl.style;
+      }
+      return defaultStyleTarget.style;
+    },
+  };
+
+  const lightController = {
+    get enabled() {
+      return state.lightEnabled;
+    },
+    set enabled(val) {
+      state.lightEnabled = Boolean(val);
+      if (!state.lightEnabled) {
+        clearHighlight();
+      } else {
+        applyPseudoLightStylesFromDocument();
+      }
+    },
+    get html() {
+      return lightHtmlProxy;
+    },
+    valueOf: function () {
+      return state.lightEnabled;
+    },
+    toString: function () {
+      return String(state.lightEnabled);
+    },
   };
 
   function clampVolume(value) {
@@ -224,7 +244,7 @@
       const styleEl = document.createElement("style");
       styleEl.setAttribute("data-textaudio-base-style", "true");
       styleEl.textContent = [
-        "[data-textaudio-light=\"true\"], .textaudio-light {",
+        '[data-textaudio-light="true"], .textaudio-light {',
         "  background-color: #fef08a;",
         "  color: #0f172a;",
         "  border-radius: 4px;",
@@ -257,12 +277,9 @@
   function clearHighlight() {
     if (!hasDocument) {
       state.activeHighlightEl = null;
-      state.activeTextNode = null;
-      state.originalTextNodeValue = null;
       return;
     }
 
-    // mark要素を元のテキストノードへ復元する
     if (state.activeHighlightEl && state.activeHighlightEl.tagName === "MARK") {
       const markEl = state.activeHighlightEl;
       const parent = markEl.parentNode;
@@ -286,8 +303,6 @@
     }
 
     state.activeHighlightEl = null;
-    state.activeTextNode = null;
-    state.originalTextNodeValue = null;
   }
 
   function highlightElementFallback(parentElement) {
@@ -328,7 +343,6 @@
       return;
     }
 
-    // すでに同じmarkが該当範囲を囲っている場合は再生成しない
     if (
       state.activeHighlightEl &&
       state.activeHighlightEl.tagName === "MARK" &&
@@ -366,7 +380,6 @@
 
       parent.replaceChild(frag, item.textNode);
 
-      // 次回以降の参照用にテキストノードを更新
       const updatedNodes = [];
       for (let i = 0; i < parent.childNodes.length; i += 1) {
         const cn = parent.childNodes[i];
@@ -386,12 +399,10 @@
     }
   }
 
-  // CSSの `要素:light { ... }` 構文を変換して反映する仕組み
   function compilePseudoLightCss(cssText) {
     if (typeof cssText !== "string" || !cssText.trim()) {
       return "";
     }
-    // `selector:light` を `[data-textaudio-light="true"]` に変換
     return cssText.replace(
       /([a-zA-Z0-9_\-#.\[\]="':*+\s>~]+)\s*:\s*light\b/g,
       function (_match, selectorPart) {
@@ -593,27 +604,6 @@
     return true;
   }
 
-  // TextAudio.light を関数化しつつ .html.style にもアクセス可能にする
-  function TextAudioLight(enabled) {
-    if (typeof enabled === "boolean") {
-      state.lightEnabled = enabled;
-      if (!enabled) {
-        clearHighlight();
-      } else if (state.isPlaying && state.queue[state.currentIndex]) {
-        applyPseudoLightStylesFromDocument();
-        highlightTextRange(state.queue[state.currentIndex], 0, 1);
-      }
-    }
-    return state.lightEnabled;
-  }
-
-  Object.defineProperty(TextAudioLight, "html", {
-    enumerable: true,
-    get: function () {
-      return lightHtmlProxy;
-    },
-  });
-
   const TextAudio = {
     get volume() {
       return state.volume;
@@ -657,7 +647,7 @@
     },
 
     get light() {
-      return state.lightEnabled;
+      return lightController;
     },
 
     set light(val) {
@@ -758,15 +748,6 @@
       }
     },
   };
-
-  // TextAudio.light に .html プロパティを付与
-  Object.defineProperty(TextAudio.light, "html", {
-    configurable: true,
-    enumerable: true,
-    get: function () {
-      return lightHtmlProxy;
-    },
-  });
 
   function isTextAudio() {
     if (!hasSpeechSynthesis || !synth) {
