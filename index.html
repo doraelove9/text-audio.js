@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TextAudio.js Demo - doraelov9</title>
+</head>
+<body>
+  <h1>TextAudio.js テストページ</h1>
+  <p>この文章は読み上げられるじゃ〜！</p>
+  <p textaudio="false">この文章は textaudio="false" だから読み上げられないじゃ〜！</p>
+  <p>この文章も順番に読み上げられるじゃ〜！</p>
+
+  <div style="margin-top: 20px;">
+    <button id="btn-start">開始 (TextAudio.start())</button>
+    <button id="btn-stop">一時停止 (TextAudio.stop())</button>
+    <button id="btn-resume">再開 (TextAudio.resume())</button>
+    <button id="btn-check">読み上げ中か確認 (istextaudio())</button>
+  </div>
+
+  <div style="margin-top: 12px;">
+    <label for="vol-slider">音量 (TextAudio.volume): <span id="vol-val">1.0</span></label>
+    <input id="vol-slider" type="range" min="0" max="1" step="0.1" value="1" />
+  </div>
+
+  <p id="status-log">状態: 待機中</p>
+
+  <script src="./text-audio.js"></script>
+  <script>
+    const statusLog = document.getElementById("status-log");
+    const volSlider = document.getElementById("vol-slider");
+    const volVal = document.getElementById("vol-val");
+
+    document.getElementById("btn-start").addEventListener("click", function () {
+      TextAudio.start();
+      statusLog.textContent = "状態: 読み上げ開始！ istextaudio() = " + istextaudio();
+    });
+
+    document.getElementById("btn-stop").addEventListener("click", function () {
+      TextAudio.stop();
+      statusLog.textContent = "状態: 一時停止！ istextaudio() = " + istextaudio();
+    });
+
+    document.getElementById("btn-resume").addEventListener("click", function () {
+      TextAudio.resume();
+      statusLog.textContent = "状態: 再開！ istextaudio() = " + istextaudio();
+    });
+
+    document.getElementById("btn-check").addEventListener("click", function () {
+      statusLog.textContent = "現在の istextaudio() = " + istextaudio();
+    });
+
+    volSlider.addEventListener("input", function () {
+      TextAudio.volume = parseFloat(volSlider.value);
+      volVal.textContent = TextAudio.volume.toFixed(1);
+    });
+  </script>
+</body>
+</html>
