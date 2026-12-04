@@ -34,9 +34,15 @@
   if (hasSpeechSynthesis && synth) {
     refreshVoices();
     if (typeof synth.addEventListener === "function") {
-      synth.addEventListener("voiceschanged", refreshVoices);
+      synth.addEventListener("voiceschanged", function () {
+        refreshVoices();
+        syncTopbarVoices();
+      });
     } else if ("onvoiceschanged" in synth) {
-      synth.onvoiceschanged = refreshVoices;
+      synth.onvoiceschanged = function () {
+        refreshVoices();
+        syncTopbarVoices();
+      };
     }
   }
 
@@ -115,6 +121,11 @@
     activeHighlightEl: null,
     customStyleSheetEl: null,
     injectedStyleEl: null,
+    topbarEnabled: false,
+    topbarEl: null,
+    topbarStyleEl: null,
+    topbarRefs: null,
+    topbarTimer: null,
   };
 
   const lightHtmlProxy = {
@@ -137,6 +148,7 @@
       } else {
         applyPseudoLightStylesFromDocument();
       }
+      syncTopbarUI();
     },
     get html() {
       return lightHtmlProxy;
@@ -494,7 +506,11 @@
     const compiledChunks = [];
 
     styleTags.forEach(function (tag) {
-      if (tag === state.customStyleSheetEl || tag === state.injectedStyleEl) {
+      if (
+        tag === state.customStyleSheetEl ||
+        tag === state.injectedStyleEl ||
+        tag === state.topbarStyleEl
+      ) {
         return;
       }
       const rawCss = tag.textContent || "";
@@ -519,17 +535,436 @@
     }
   }
 
+  // Tailwind CSS ユーティリティ相当のスタイル + Lucide アイコン構築（外部CDN不要で即時動作）
+  function ensureTopbarStyles() {
+    if (!hasDocument || !document.head || state.topbarStyleEl) {
+      return;
+    }
+    const styleEl = document.createElement("style");
+    styleEl.setAttribute("data-textaudio-topbar-style", "true");
+    styleEl.textContent = [
+      ".ta-topbar-root {",
+      "  position: sticky;",
+      "  top: 0;",
+      "  left: 0;",
+      "  right: 0;",
+      "  width: 100%;",
+      "  z-index: 2147483000;",
+      "  background: rgba(15, 23, 42, 0.94);",
+      "  backdrop-filter: blur(10px);",
+      "  -webkit-backdrop-filter: blur(10px);",
+      "  color: #f8fafc;",
+      "  border-bottom: 1px solid rgba(148, 163, 184, 0.25);",
+      "  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.35);",
+      "  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans JP', sans-serif;",
+      "  box-sizing: border-box;",
+      "}",
+      ".ta-topbar-root *, .ta-topbar-root *::before, .ta-topbar-root *::after {",
+      "  box-sizing: border-box;",
+      "}",
+      ".ta-topbar-inner {",
+      "  max-width: 1200px;",
+      "  margin: 0 auto;",
+      "  padding: 0.5rem 1rem;",
+      "  display: flex;",
+      "  flex-wrap: wrap;",
+      "  align-items: center;",
+      "  justify-content: space-between;",
+      "  gap: 0.625rem;",
+      "}",
+      ".ta-topbar-group {",
+      "  display: flex;",
+      "  flex-wrap: wrap;",
+      "  align-items: center;",
+      "  gap: 0.5rem;",
+      "}",
+      ".ta-topbar-brand {",
+      "  display: inline-flex;",
+      "  align-items: center;",
+      "  gap: 0.375rem;",
+      "  font-weight: 700;",
+      "  font-size: 0.875rem;",
+      "  letter-spacing: 0.025em;",
+      "  color: #38bdf8;",
+      "  margin-right: 0.25rem;",
+      "}",
+      ".ta-topbar-btn {",
+      "  display: inline-flex;",
+      "  align-items: center;",
+      "  justify-content: center;",
+      "  gap: 0.35rem;",
+      "  padding: 0.375rem 0.65rem;",
+      "  border-radius: 0.5rem;",
+      "  border: 1px solid rgba(148, 163, 184, 0.25);",
+      "  background: #1e293b;",
+      "  color: #f8fafc;",
+      "  font-size: 0.75rem;",
+      "  font-weight: 600;",
+      "  line-height: 1;",
+      "  cursor: pointer;",
+      "  transition: background-color 0.15s ease, transform 0.1s ease, border-color 0.15s ease;",
+      "}",
+      ".ta-topbar-btn:hover {",
+      "  background: #334155;",
+      "  border-color: rgba(148, 163, 184, 0.45);",
+      "}",
+      ".ta-topbar-btn:active {",
+      "  transform: scale(0.97);",
+      "}",
+      ".ta-topbar-btn-primary {",
+      "  background: #2563eb;",
+      "  border-color: #3b82f6;",
+      "  color: #ffffff;",
+      "}",
+      ".ta-topbar-btn-primary:hover {",
+      "  background: #1d4ed8;",
+      "}",
+      ".ta-topbar-btn-light-on {",
+      "  background: rgba(234, 179, 8, 0.2);",
+      "  border-color: #eab308;",
+      "  color: #fde047;",
+      "}",
+      ".ta-topbar-control {",
+      "  display: inline-flex;",
+      "  align-items: center;",
+      "  gap: 0.4rem;",
+      "  background: rgba(30, 41, 59, 0.8);",
+      "  border: 1px solid rgba(148, 163, 184, 0.2);",
+      "  border-radius: 0.5rem;",
+      "  padding: 0.25rem 0.6rem;",
+      "  font-size: 0.75rem;",
+      "  color: #cbd5e1;",
+      "}",
+      ".ta-topbar-slider {",
+      "  width: 5.5rem;",
+      "  height: 0.35rem;",
+      "  accent-color: #38bdf8;",
+      "  cursor: pointer;",
+      "}",
+      ".ta-topbar-select {",
+      "  max-width: 10.5rem;",
+      "  background: #0f172a;",
+      "  color: #f8fafc;",
+      "  border: 1px solid rgba(148, 163, 184, 0.3);",
+      "  border-radius: 0.375rem;",
+      "  padding: 0.2rem 0.4rem;",
+      "  font-size: 0.75rem;",
+      "  outline: none;",
+      "}",
+      ".ta-topbar-status {",
+      "  font-size: 0.75rem;",
+      "  color: #94a3b8;",
+      "  max-width: 15rem;",
+      "  white-space: nowrap;",
+      "  overflow: hidden;",
+      "  text-overflow: ellipsis;",
+      "}",
+      ".ta-lucide {",
+      "  width: 15px;",
+      "  height: 15px;",
+      "  stroke: currentColor;",
+      "  stroke-width: 2;",
+      "  stroke-linecap: round;",
+      "  stroke-linejoin: round;",
+      "  fill: none;",
+      "  flex-shrink: 0;",
+      "}",
+    ].join("\n");
+    document.head.appendChild(styleEl);
+    state.topbarStyleEl = styleEl;
+  }
+
+  function createLucideSvg(pathsHtml) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("class", "ta-lucide");
+    svg.setAttribute("aria-hidden", "true");
+    svg.innerHTML = pathsHtml;
+    return svg;
+  }
+
+  const LUCIDE_ICONS = {
+    audioLines:
+      '<path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/>',
+    play: '<polygon points="6 3 20 12 6 21 6 3"/>',
+    rotateCcw:
+      '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
+    pause: '<rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/>',
+    stepForward: '<line x1="6" x2="6" y1="4" y2="20"/><polygon points="10 4 20 12 10 20 10 4"/>',
+    volume2:
+      '<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/>',
+    highlighter:
+      '<path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/>',
+  };
+
+  function syncTopbarVoices() {
+    if (!state.topbarRefs || !state.topbarRefs.voiceSelect) {
+      return;
+    }
+    const select = state.topbarRefs.voiceSelect;
+    const list = refreshVoices();
+    const prevVal = select.value;
+
+    select.innerHTML = "";
+    const defaultOpt = document.createElement("option");
+    defaultOpt.value = "";
+    defaultOpt.textContent = "デフォルト音声";
+    select.appendChild(defaultOpt);
+
+    list.forEach(function (v, idx) {
+      const opt = document.createElement("option");
+      opt.value = String(idx);
+      opt.textContent = (v.name || "Voice") + " (" + (v.lang || "") + ")";
+      select.appendChild(opt);
+    });
+
+    if (prevVal) {
+      select.value = prevVal;
+    }
+  }
+
+  function syncTopbarUI() {
+    if (!state.topbarRefs) {
+      return;
+    }
+    const refs = state.topbarRefs;
+    if (refs.volumeSlider) {
+      refs.volumeSlider.value = String(state.volume);
+    }
+    if (refs.volumeValue) {
+      refs.volumeValue.textContent = Math.round(state.volume * 100) + "%";
+    }
+    if (refs.lightBtn) {
+      if (state.lightEnabled) {
+        refs.lightBtn.classList.add("ta-topbar-btn-light-on");
+      } else {
+        refs.lightBtn.classList.remove("ta-topbar-btn-light-on");
+      }
+    }
+    if (refs.statusText) {
+      const active = isTextAudio();
+      const current = active ? isTextAudio.text() : "";
+      refs.statusText.textContent = current
+        ? "読上中: " + current
+        : state.isPaused
+        ? "一時停止中"
+        : "待機中";
+    }
+  }
+
+  function buildTopbarElement() {
+    if (!hasDocument) {
+      return null;
+    }
+    ensureTopbarStyles();
+
+    if (state.topbarEl) {
+      return state.topbarEl;
+    }
+
+    const bar = document.createElement("div");
+    bar.className = "ta-topbar-root bg-slate-900/95 text-slate-50 sticky top-0 z-50 border-b border-slate-700/60 shadow-lg";
+    bar.setAttribute("textaudio", "false");
+    bar.setAttribute("data-textaudio-topbar", "true");
+
+    const inner = document.createElement("div");
+    inner.className = "ta-topbar-inner max-w-6xl mx-auto px-4 py-2 flex flex-wrap items-center justify-between gap-2";
+
+    const leftGroup = document.createElement("div");
+    leftGroup.className = "ta-topbar-group flex flex-wrap items-center gap-2";
+
+    const brand = document.createElement("span");
+    brand.className = "ta-topbar-brand inline-flex items-center gap-1.5 font-bold text-sm text-sky-400";
+    brand.appendChild(createLucideSvg(LUCIDE_ICONS.audioLines));
+    const brandLabel = document.createElement("span");
+    brandLabel.textContent = "TextAudio";
+    brand.appendChild(brandLabel);
+    leftGroup.appendChild(brand);
+
+    // 読み上げ開始ボタン
+    const btnStart = document.createElement("button");
+    btnStart.type = "button";
+    btnStart.className = "ta-topbar-btn ta-topbar-btn-primary bg-blue-600 hover:bg-blue-700 text-white rounded-lg px-2.5 py-1.5 text-xs font-semibold inline-flex items-center gap-1";
+    btnStart.appendChild(createLucideSvg(LUCIDE_ICONS.play));
+    btnStart.appendChild(document.createTextNode("読み上げ"));
+    btnStart.addEventListener("click", function () {
+      TextAudio.start();
+      syncTopbarUI();
+    });
+    leftGroup.appendChild(btnStart);
+
+    // 最初からボタン
+    const btnEarly = document.createElement("button");
+    btnEarly.type = "button";
+    btnEarly.className = "ta-topbar-btn bg-slate-800 hover:bg-slate-700 text-slate-100 rounded-lg px-2.5 py-1.5 text-xs font-semibold inline-flex items-center gap-1";
+    btnEarly.appendChild(createLucideSvg(LUCIDE_ICONS.rotateCcw));
+    btnEarly.appendChild(document.createTextNode("最初から"));
+    btnEarly.addEventListener("click", function () {
+      TextAudio.early();
+      syncTopbarUI();
+    });
+    leftGroup.appendChild(btnEarly);
+
+    // 一時停止ボタン
+    const btnStop = document.createElement("button");
+    btnStop.type = "button";
+    btnStop.className = "ta-topbar-btn bg-slate-800 hover:bg-slate-700 text-slate-100 rounded-lg px-2.5 py-1.5 text-xs font-semibold inline-flex items-center gap-1";
+    btnStop.appendChild(createLucideSvg(LUCIDE_ICONS.pause));
+    btnStop.appendChild(document.createTextNode("停止"));
+    btnStop.addEventListener("click", function () {
+      TextAudio.stop();
+      syncTopbarUI();
+    });
+    leftGroup.appendChild(btnStop);
+
+    // 再開ボタン
+    const btnResume = document.createElement("button");
+    btnResume.type = "button";
+    btnResume.className = "ta-topbar-btn bg-slate-800 hover:bg-slate-700 text-slate-100 rounded-lg px-2.5 py-1.5 text-xs font-semibold inline-flex items-center gap-1";
+    btnResume.appendChild(createLucideSvg(LUCIDE_ICONS.stepForward));
+    btnResume.appendChild(document.createTextNode("再開"));
+    btnResume.addEventListener("click", function () {
+      TextAudio.resume();
+      syncTopbarUI();
+    });
+    leftGroup.appendChild(btnResume);
+
+    const rightGroup = document.createElement("div");
+    rightGroup.className = "ta-topbar-group flex flex-wrap items-center gap-2";
+
+    // 音量スライダー
+    const volWrap = document.createElement("label");
+    volWrap.className = "ta-topbar-control bg-slate-800/80 border border-slate-700 rounded-lg px-2.5 py-1 inline-flex items-center gap-1.5 text-xs text-slate-300";
+    volWrap.appendChild(createLucideSvg(LUCIDE_ICONS.volume2));
+
+    const volSlider = document.createElement("input");
+    volSlider.type = "range";
+    volSlider.min = "0";
+    volSlider.max = "1";
+    volSlider.step = "0.05";
+    volSlider.value = String(state.volume);
+    volSlider.className = "ta-topbar-slider accent-sky-400 cursor-pointer";
+    volSlider.setAttribute("aria-label", "音量調整");
+
+    const volVal = document.createElement("span");
+    volVal.textContent = Math.round(state.volume * 100) + "%";
+
+    volSlider.addEventListener("input", function () {
+      TextAudio.volume = parseFloat(volSlider.value);
+      volVal.textContent = Math.round(state.volume * 100) + "%";
+    });
+
+    volWrap.appendChild(volSlider);
+    volWrap.appendChild(volVal);
+    rightGroup.appendChild(volWrap);
+
+    // 声セレクト
+    const voiceSelect = document.createElement("select");
+    voiceSelect.className = "ta-topbar-select bg-slate-950 text-slate-100 border border-slate-700 rounded-md px-2 py-1 text-xs";
+    voiceSelect.setAttribute("aria-label", "音声選択");
+    voiceSelect.addEventListener("change", function () {
+      const list = refreshVoices();
+      if (voiceSelect.value === "") {
+        TextAudio.voice = null;
+        return;
+      }
+      const idx = parseInt(voiceSelect.value, 10);
+      if (!Number.isNaN(idx) && list[idx]) {
+        TextAudio.voice = list[idx];
+      }
+    });
+    rightGroup.appendChild(voiceSelect);
+
+    // ハイライト切替ボタン
+    const btnLight = document.createElement("button");
+    btnLight.type = "button";
+    btnLight.className = "ta-topbar-btn ta-topbar-btn-light-on rounded-lg px-2.5 py-1.5 text-xs font-semibold inline-flex items-center gap-1";
+    btnLight.appendChild(createLucideSvg(LUCIDE_ICONS.highlighter));
+    btnLight.appendChild(document.createTextNode("ハイライト"));
+    btnLight.addEventListener("click", function () {
+      TextAudio.light = !state.lightEnabled;
+      syncTopbarUI();
+    });
+    rightGroup.appendChild(btnLight);
+
+    // ステータス表示
+    const statusText = document.createElement("span");
+    statusText.className = "ta-topbar-status text-xs text-slate-400 truncate max-w-[220px]";
+    statusText.textContent = "待機中";
+    rightGroup.appendChild(statusText);
+
+    inner.appendChild(leftGroup);
+    inner.appendChild(rightGroup);
+    bar.appendChild(inner);
+
+    state.topbarEl = bar;
+    state.topbarRefs = {
+      volumeSlider: volSlider,
+      volumeValue: volVal,
+      voiceSelect: voiceSelect,
+      lightBtn: btnLight,
+      statusText: statusText,
+    };
+
+    syncTopbarVoices();
+    syncTopbarUI();
+    return bar;
+  }
+
+  function mountTopbar() {
+    if (!hasDocument) {
+      return;
+    }
+    const attach = function () {
+      const bar = buildTopbarElement();
+      if (!bar || !document.body) {
+        return;
+      }
+      if (!bar.parentNode) {
+        document.body.insertBefore(bar, document.body.firstChild);
+      }
+      bar.style.display = "block";
+      syncTopbarVoices();
+      syncTopbarUI();
+      if (!state.topbarTimer) {
+        state.topbarTimer = global.setInterval(syncTopbarUI, 250);
+      }
+    };
+
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", attach, { once: true });
+    } else {
+      attach();
+    }
+  }
+
+  function unmountTopbar() {
+    if (state.topbarEl) {
+      state.topbarEl.style.display = "none";
+    }
+    if (state.topbarTimer) {
+      global.clearInterval(state.topbarTimer);
+      state.topbarTimer = null;
+    }
+  }
+
   if (hasDocument) {
     if (document.readyState === "loading") {
       document.addEventListener("DOMContentLoaded", function () {
         ensureBaseHighlightStyle();
         applyPseudoLightStylesFromDocument();
         attachTaudioToTree(document.body || document.documentElement);
+        if (state.topbarEnabled) {
+          mountTopbar();
+        }
       });
     } else {
       ensureBaseHighlightStyle();
       applyPseudoLightStylesFromDocument();
       attachTaudioToTree(document.body || document.documentElement);
+      if (state.topbarEnabled) {
+        mountTopbar();
+      }
     }
   }
 
@@ -540,6 +975,7 @@
     state.isPlaying = false;
     state.isPaused = false;
     clearHighlight();
+    syncTopbarUI();
   }
 
   function speakNext(activeSessionId) {
@@ -581,6 +1017,7 @@
       state.currentText = text;
       state.isPlaying = true;
       state.isPaused = false;
+      syncTopbarUI();
 
       if (state.lightEnabled) {
         applyPseudoLightStylesFromDocument();
@@ -628,6 +1065,7 @@
     state.currentText = text;
     state.isPlaying = true;
     state.isPaused = false;
+    syncTopbarUI();
 
     try {
       synth.speak(utterance);
@@ -688,6 +1126,7 @@
 
     set volume(val) {
       state.volume = clampVolume(val);
+      syncTopbarUI();
     },
 
     get voice() {
@@ -733,6 +1172,20 @@
         clearHighlight();
       } else {
         applyPseudoLightStylesFromDocument();
+      }
+      syncTopbarUI();
+    },
+
+    get topbar() {
+      return state.topbarEnabled;
+    },
+
+    set topbar(val) {
+      state.topbarEnabled = Boolean(val);
+      if (state.topbarEnabled) {
+        mountTopbar();
+      } else {
+        unmountTopbar();
       }
     },
 
@@ -785,6 +1238,7 @@
       try {
         synth.pause();
         state.isPaused = true;
+        syncTopbarUI();
         return true;
       } catch (_err) {
         return false;
@@ -806,6 +1260,7 @@
             state.currentText = state.queue[state.currentIndex].text;
           }
         }
+        syncTopbarUI();
         return true;
       } catch (_err) {
         return false;
