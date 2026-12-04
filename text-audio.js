@@ -176,8 +176,6 @@
       tag === "SCRIPT" ||
       tag === "STYLE" ||
       tag === "NOSCRIPT" ||
-      tag === "TEXTAREA" ||
-      tag === "INPUT" ||
       tag === "SELECT" ||
       tag === "OPTION" ||
       tag === "SVG" ||
@@ -213,6 +211,46 @@
         if (isExcludedElement(node)) {
           return;
         }
+        if (node.tagName === "INPUT" || node.tagName === "TEXTAREA") {
+          const valAttr = node.getAttribute("val-audio");
+          const readValue =
+            valAttr === null || valAttr.trim() === ""
+              ? true
+              : valAttr.trim().toLowerCase() !== "false";
+
+          if (readValue) {
+            const currentVal = (node.value || "").replace(/\s+/g, " ").trim();
+            if (currentVal.length > 0) {
+              items.push({
+                text: currentVal,
+                textNode: null,
+                parentElement: node,
+              });
+            }
+          }
+
+          if (node.tagName === "INPUT") {
+            const plhoAttr = node.getAttribute("plho-audio");
+            const readPlaceholder =
+              plhoAttr !== null && plhoAttr.trim().toLowerCase() === "true";
+
+            if (readPlaceholder) {
+              const phText = (node.getAttribute("placeholder") || node.placeholder || "")
+                .replace(/\s+/g, " ")
+                .trim();
+              if (phText.length > 0) {
+                items.push({
+                  text: phText,
+                  textNode: null,
+                  parentElement: node,
+                });
+              }
+            }
+          }
+
+          return;
+        }
+
         for (let i = 0; i < node.childNodes.length; i += 1) {
           walk(node.childNodes[i]);
         }
@@ -234,6 +272,42 @@
 
     walk(root);
     return items;
+  }
+
+  function attachTaudioMethod(el) {
+    if (!el || el.nodeType !== Node.ELEMENT_NODE) {
+      return;
+    }
+    if (typeof el.taudio === "function") {
+      return;
+    }
+    Object.defineProperty(el, "taudio", {
+      value: function () {
+        return startFromBeginning(el);
+      },
+      configurable: true,
+      enumerable: false,
+      writable: true,
+    });
+  }
+
+  function attachTaudioToTree(rootElement) {
+    if (!hasDocument) {
+      return;
+    }
+    const root =
+      rootElement && rootElement.nodeType === Node.ELEMENT_NODE
+        ? rootElement
+        : document.body || document.documentElement;
+    if (!root) {
+      return;
+    }
+
+    attachTaudioMethod(root);
+    const allElements = root.querySelectorAll("*");
+    for (let i = 0; i < allElements.length; i += 1) {
+      attachTaudioMethod(allElements[i]);
+    }
   }
 
   function ensureBaseHighlightStyle() {
@@ -450,10 +524,12 @@
       document.addEventListener("DOMContentLoaded", function () {
         ensureBaseHighlightStyle();
         applyPseudoLightStylesFromDocument();
+        attachTaudioToTree(document.body || document.documentElement);
       });
     } else {
       ensureBaseHighlightStyle();
       applyPseudoLightStylesFromDocument();
+      attachTaudioToTree(document.body || document.documentElement);
     }
   }
 
@@ -588,6 +664,7 @@
         ? targetElement
         : state.lastTargetElement;
 
+    attachTaudioToTree(rootToRead);
     const items = collectReadableItems(rootToRead);
     if (items.length === 0) {
       resetPlaybackState();
