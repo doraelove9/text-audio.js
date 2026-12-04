@@ -12,13 +12,91 @@
 
   const synth = hasSpeechSynthesis ? global.speechSynthesis : null;
 
+  let cachedVoices = [];
+
+  function refreshVoices() {
+    if (!hasSpeechSynthesis || !synth) {
+      cachedVoices = [];
+      return [];
+    }
+    try {
+      const list = synth.getVoices();
+      if (Array.isArray(list) && list.length > 0) {
+        cachedVoices = list;
+      }
+    } catch (_err) {
+      // 音声一覧取得失敗時はキャッシュを維持する
+    }
+    return cachedVoices;
+  }
+
+  if (hasSpeechSynthesis && synth) {
+    refreshVoices();
+    if (typeof synth.addEventListener === "function") {
+      synth.addEventListener("voiceschanged", refreshVoices);
+    } else if ("onvoiceschanged" in synth) {
+      synth.onvoiceschanged = refreshVoices;
+    }
+  }
+
+  function resolveVoice(voiceInput) {
+    if (!voiceInput) {
+      return null;
+    }
+
+    const voices = refreshVoices();
+
+    if (
+      typeof global.SpeechSynthesisVoice !== "undefined" &&
+      voiceInput instanceof global.SpeechSynthesisVoice
+    ) {
+      return voiceInput;
+    }
+
+    if (typeof voiceInput === "object" && typeof voiceInput.voiceURI === "string") {
+      const byUri = voices.find((v) => v.voiceURI === voiceInput.voiceURI);
+      if (byUri) {
+        return byUri;
+      }
+    }
+
+    if (typeof voiceInput === "string") {
+      const query = voiceInput.trim().toLowerCase();
+      if (!query) {
+        return null;
+      }
+      const exactName = voices.find((v) => (v.name || "").toLowerCase() === query);
+      if (exactName) {
+        return exactName;
+      }
+      const partialName = voices.find((v) => (v.name || "").toLowerCase().includes(query));
+      if (partialName) {
+        return partialName;
+      }
+      const exactLang = voices.find((v) => (v.lang || "").toLowerCase() === query);
+      if (exactLang) {
+        return exactLang;
+      }
+      const prefixLang = voices.find((v) => (v.lang || "").toLowerCase().startsWith(query));
+      if (prefixLang) {
+        return prefixLang;
+      }
+    }
+
+    return null;
+  }
+
   const state = {
     volume: 1.0,
     rate: 1.0,
     pitch: 1.0,
     lang: "ja-JP",
+    selectedVoice: null,
+    selectedVoiceInput: null,
+    lastTargetElement: null,
     queue: [],
     currentIndex: 0,
+    currentText: "",
     isPlaying: false,
     isPaused: false,
     sessionId: 0,
@@ -104,24 +182,26 @@
     return texts;
   }
 
+  function resetPlaybackState() {
+    state.queue = [];
+    state.currentIndex = 0;
+    state.currentText = "";
+    state.isPlaying = false;
+    state.isPaused = false;
+  }
+
   function speakNext(activeSessionId) {
     if (activeSessionId !== state.sessionId) {
       return;
     }
 
     if (!hasSpeechSynthesis || !synth) {
-      state.isPlaying = false;
-      state.isPaused = false;
-      state.queue = [];
-      state.currentIndex = 0;
+      resetPlaybackState();
       return;
     }
 
     if (state.currentIndex >= state.queue.length) {
-      state.isPlaying = false;
-      state.isPaused = false;
-      state.queue = [];
-      state.currentIndex = 0;
+      resetPlaybackState();
       return;
     }
 
@@ -132,10 +212,29 @@
     utterance.pitch = state.pitch;
     utterance.lang = state.lang;
 
+    const resolved = state.selectedVoice || resolveVoice(state.selectedVoiceInput);
+    if (resolved) {
+      state.selectedVoice = resolved;
+      utterance.voice = resolved;
+      if (resolved.lang) {
+        utterance.lang = resolved.lang;
+      }
+    }
+
+    utterance.onstart = function () {
+      if (activeSessionId !== state.sessionId) {
+        return;
+      }
+      state.currentText = text;
+      state.isPlaying = true;
+      state.isPaused = false;
+    };
+
     utterance.onend = function () {
       if (activeSessionId !== state.sessionId) {
         return;
       }
+      state.currentText = "";
       state.currentIndex += 1;
       speakNext(activeSessionId);
     };
@@ -144,7 +243,7 @@
       if (activeSessionId !== state.sessionId) {
         return;
       }
-      // キャンセルや中断時は次の要素へ進まないようにする
+      state.currentText = "";
       if (event && (event.error === "canceled" || event.error === "interrupted")) {
         return;
       }
@@ -152,15 +251,56 @@
       speakNext(activeSessionId);
     };
 
+    state.currentText = text;
     state.isPlaying = true;
     state.isPaused = false;
 
     try {
       synth.speak(utterance);
     } catch (_err) {
-      state.isPlaying = false;
-      state.isPaused = false;
+      resetPlaybackState();
     }
+  }
+
+  function startFromBeginning(targetElement) {
+    state.sessionId += 1;
+    const currentSession = state.sessionId;
+
+    if (targetElement && targetElement.nodeType === Node.ELEMENT_NODE) {
+      state.lastTargetElement = targetElement;
+    }
+
+    if (!hasSpeechSynthesis || !synth) {
+      console.warn("[TextAudio] このブラウザは speechSynthesis に非対応だじゃ。");
+      resetPlaybackState();
+      return false;
+    }
+
+    try {
+      synth.cancel();
+    } catch (_err) {
+      // cancel失敗時も続行する
+    }
+
+    const rootToRead =
+      targetElement && targetElement.nodeType === Node.ELEMENT_NODE
+        ? targetElement
+        : state.lastTargetElement;
+
+    const texts = collectReadableTexts(rootToRead);
+    if (texts.length === 0) {
+      resetPlaybackState();
+      return false;
+    }
+
+    state.queue = texts;
+    state.currentIndex = 0;
+    state.currentText = texts[0];
+    state.isPlaying = true;
+    state.isPaused = false;
+
+    speakNext(currentSession);
+    return true;
   }
 
   const TextAudio = {
@@ -170,6 +310,39 @@
 
     set volume(val) {
       state.volume = clampVolume(val);
+    },
+
+    get voice() {
+      if (state.selectedVoice) {
+        return state.selectedVoice;
+      }
+      if (state.selectedVoiceInput !== null) {
+        const resolved = resolveVoice(state.selectedVoiceInput);
+        if (resolved) {
+          state.selectedVoice = resolved;
+          return resolved;
+        }
+        return state.selectedVoiceInput;
+      }
+      return null;
+    },
+
+    set voice(val) {
+      if (val === null || val === undefined || val === "") {
+        state.selectedVoice = null;
+        state.selectedVoiceInput = null;
+        return;
+      }
+      state.selectedVoiceInput = val;
+      const resolved = resolveVoice(val);
+      state.selectedVoice = resolved;
+      if (resolved && resolved.lang) {
+        state.lang = resolved.lang;
+      }
+    },
+
+    getVoices: function () {
+      return refreshVoices();
     },
 
     get rate() {
@@ -205,38 +378,11 @@
     },
 
     start: function (targetElement) {
-      state.sessionId += 1;
-      const currentSession = state.sessionId;
+      return startFromBeginning(targetElement);
+    },
 
-      if (!hasSpeechSynthesis || !synth) {
-        console.warn("[TextAudio] このブラウザは speechSynthesis に非対応だじゃ。");
-        state.isPlaying = false;
-        state.isPaused = false;
-        return false;
-      }
-
-      try {
-        synth.cancel();
-      } catch (_err) {
-        // cancel失敗時も続行する
-      }
-
-      const texts = collectReadableTexts(targetElement);
-      if (texts.length === 0) {
-        state.isPlaying = false;
-        state.isPaused = false;
-        state.queue = [];
-        state.currentIndex = 0;
-        return false;
-      }
-
-      state.queue = texts;
-      state.currentIndex = 0;
-      state.isPlaying = true;
-      state.isPaused = false;
-
-      speakNext(currentSession);
-      return true;
+    early: function (targetElement) {
+      return startFromBeginning(targetElement);
     },
 
     stop: function () {
@@ -265,6 +411,9 @@
         if (state.queue.length > 0 || synth.speaking || synth.paused) {
           state.isPaused = false;
           state.isPlaying = true;
+          if (!state.currentText && state.currentIndex < state.queue.length) {
+            state.currentText = state.queue[state.currentIndex];
+          }
         }
         return true;
       } catch (_err) {
@@ -274,10 +423,7 @@
 
     cancel: function () {
       state.sessionId += 1;
-      state.queue = [];
-      state.currentIndex = 0;
-      state.isPlaying = false;
-      state.isPaused = false;
+      resetPlaybackState();
 
       if (hasSpeechSynthesis && synth) {
         try {
@@ -289,7 +435,7 @@
     },
   };
 
-  function istextaudio() {
+  function isTextAudio() {
     if (!hasSpeechSynthesis || !synth) {
       return false;
     }
@@ -299,6 +445,13 @@
     return Boolean(state.isPlaying || synth.speaking);
   }
 
+  isTextAudio.text = function () {
+    if (!isTextAudio()) {
+      return "";
+    }
+    return state.currentText || "";
+  };
+
   global.TextAudio = TextAudio;
-  global.istextaudio = istextaudio;
+  global.isTextAudio = isTextAudio;
 })(typeof window !== "undefined" ? window : globalThis);
